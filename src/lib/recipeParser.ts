@@ -173,8 +173,8 @@ export function parseCaptionToRecipe(params: {
   }
 
   // Extract prep time or servings if mentioned
-  const timeMatch = rawCaption.match(/(\d+\s*(?:min|minutos|hs|horas|h))/i);
-  const servingsMatch = rawCaption.match(/(\d+\s*(?:porciones|personas|raciones|servings))/i);
+  const timeMatch = rawCaption.match(/(\d+\s*(?:min(?:utos)?|hs|horas|h)\b)/i);
+  const servingsMatch = rawCaption.match(/(\d+\s*(?:porciones|personas|raciones|servings)\b)/i);
 
   const ingredientsRaw: string[] = [];
   const stepsRaw: string[] = [];
