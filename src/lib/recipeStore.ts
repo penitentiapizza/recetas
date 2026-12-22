@@ -1,7 +1,7 @@
 import fs from 'fs/promises';
 import path from 'path';
 import { Recipe } from '@/types/recipe';
-import { getSupabaseClient, isSupabaseConfigured } from './supabase';
+import { getSupabaseClientForToken, isSupabaseConfigured } from './supabase';
 import { SEED_RECIPES } from './seedRecipes';
 
 const DATA_DIR = path.join(process.cwd(), '.data');
@@ -9,6 +9,7 @@ const DATA_FILE = path.join(DATA_DIR, 'recipes.json');
 
 interface DbRow {
   id: string;
+  user_id?: string;
   title: string;
   image_url: string;
   source_url: string;
@@ -27,6 +28,7 @@ interface DbRow {
 function rowToRecipe(row: DbRow): Recipe {
   return {
     id: row.id,
+    userId: row.user_id,
     title: row.title,
     imageUrl: row.image_url,
     sourceUrl: row.source_url,
@@ -43,9 +45,10 @@ function rowToRecipe(row: DbRow): Recipe {
   };
 }
 
-function recipeToRow(recipe: Recipe): DbRow {
+function recipeToRow(recipe: Recipe, userId: string): DbRow {
   return {
     id: recipe.id,
+    user_id: userId,
     title: recipe.title,
     image_url: recipe.imageUrl,
     source_url: recipe.sourceUrl,
@@ -69,10 +72,10 @@ async function readLocalRecipes(): Promise<Recipe[]> {
     if (Array.isArray(parsed)) return parsed;
   } catch {
     await fs.mkdir(DATA_DIR, { recursive: true });
-    await fs.writeFile(DATA_FILE, JSON.stringify(SEED_RECIPES, null, 2), 'utf-8');
-    return SEED_RECIPES;
+    await fs.writeFile(DATA_FILE, '[]', 'utf-8');
+    return [];
   }
-  return SEED_RECIPES;
+  return [];
 }
 
 async function writeLocalRecipes(recipes: Recipe[]): Promise<void> {
@@ -80,15 +83,43 @@ async function writeLocalRecipes(recipes: Recipe[]): Promise<void> {
   await fs.writeFile(DATA_FILE, JSON.stringify(recipes, null, 2), 'utf-8');
 }
 
-export async function listRecipes(): Promise<{
+export async function seedRecipesForUser(
+  userId: string,
+  accessToken?: string
+): Promise<void> {
+  const supabase = getSupabaseClientForToken(accessToken);
+  if (supabase) {
+    const rows = SEED_RECIPES.map((r) =>
+      recipeToRow({ ...r, id: `${r.id}-${userId.slice(0, 8)}` }, userId)
+    );
+    await supabase.from('recipes').insert(rows);
+    return;
+  }
+
+  const existing = await readLocalRecipes();
+  if (existing.some((r) => r.userId === userId)) return;
+
+  const seeded = SEED_RECIPES.map((r) => ({
+    ...r,
+    id: `${r.id}-${userId.slice(0, 8)}`,
+    userId,
+  }));
+  await writeLocalRecipes([...seeded, ...existing]);
+}
+
+export async function listRecipes(
+  userId: string,
+  accessToken?: string
+): Promise<{
   recipes: Recipe[];
   storageMode: 'supabase' | 'local';
 }> {
-  const supabase = getSupabaseClient();
+  const supabase = getSupabaseClientForToken(accessToken);
   if (supabase) {
     const { data, error } = await supabase
       .from('recipes')
       .select('*')
+      .eq('user_id', userId)
       .order('created_at', { ascending: false });
 
     if (!error && data) {
@@ -100,20 +131,25 @@ export async function listRecipes(): Promise<{
   }
 
   const local = await readLocalRecipes();
+  const userRecipes = local.filter((r) => r.userId === userId);
   return {
-    recipes: local.sort(
+    recipes: userRecipes.sort(
       (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
     ),
     storageMode: isSupabaseConfigured() ? 'supabase' : 'local',
   };
 }
 
-export async function createRecipe(recipe: Recipe): Promise<Recipe> {
-  const supabase = getSupabaseClient();
+export async function createRecipe(
+  recipe: Recipe,
+  userId: string,
+  accessToken?: string
+): Promise<Recipe> {
+  const supabase = getSupabaseClientForToken(accessToken);
   if (supabase) {
     const { data, error } = await supabase
       .from('recipes')
-      .insert(recipeToRow(recipe))
+      .insert(recipeToRow(recipe, userId))
       .select()
       .single();
     if (!error && data) {
@@ -122,16 +158,18 @@ export async function createRecipe(recipe: Recipe): Promise<Recipe> {
   }
 
   const recipes = await readLocalRecipes();
-  const updated = [recipe, ...recipes];
-  await writeLocalRecipes(updated);
-  return recipe;
+  const withUser = { ...recipe, userId };
+  await writeLocalRecipes([withUser, ...recipes]);
+  return withUser;
 }
 
 export async function updateRecipe(
   id: string,
-  patch: Partial<Recipe>
+  patch: Partial<Recipe>,
+  userId: string,
+  accessToken?: string
 ): Promise<Recipe | null> {
-  const supabase = getSupabaseClient();
+  const supabase = getSupabaseClientForToken(accessToken);
   if (supabase) {
     const updatePayload: Partial<DbRow> = {};
     if (patch.title !== undefined) updatePayload.title = patch.title;
@@ -148,6 +186,7 @@ export async function updateRecipe(
       .from('recipes')
       .update(updatePayload)
       .eq('id', id)
+      .eq('user_id', userId)
       .select()
       .single();
 
@@ -157,7 +196,7 @@ export async function updateRecipe(
   }
 
   const recipes = await readLocalRecipes();
-  const idx = recipes.findIndex((r) => r.id === id);
+  const idx = recipes.findIndex((r) => r.id === id && r.userId === userId);
   if (idx === -1) return null;
 
   const updatedRecipe = { ...recipes[idx], ...patch };
@@ -166,15 +205,23 @@ export async function updateRecipe(
   return updatedRecipe;
 }
 
-export async function deleteRecipe(id: string): Promise<boolean> {
-  const supabase = getSupabaseClient();
+export async function deleteRecipe(
+  id: string,
+  userId: string,
+  accessToken?: string
+): Promise<boolean> {
+  const supabase = getSupabaseClientForToken(accessToken);
   if (supabase) {
-    const { error } = await supabase.from('recipes').delete().eq('id', id);
+    const { error } = await supabase
+      .from('recipes')
+      .delete()
+      .eq('id', id)
+      .eq('user_id', userId);
     if (!error) return true;
   }
 
   const recipes = await readLocalRecipes();
-  const filtered = recipes.filter((r) => r.id !== id);
+  const filtered = recipes.filter((r) => !(r.id === id && r.userId === userId));
   if (filtered.length === recipes.length) return false;
   await writeLocalRecipes(filtered);
   return true;

@@ -2,6 +2,7 @@
 
 create table if not exists public.recipes (
   id text primary key,
+  user_id uuid not null references auth.users(id) on delete cascade,
   title text not null,
   image_url text not null default '/images/carbonara.jpg',
   source_url text not null default '',
@@ -17,25 +18,30 @@ create table if not exists public.recipes (
   created_at timestamptz not null default now()
 );
 
--- Índice para filtrar rápido por categoría
+-- Índices para filtrar rápido por usuario y categoría
+create index if not exists recipes_user_id_idx on public.recipes (user_id);
 create index if not exists recipes_category_idx on public.recipes (category);
 
--- Habilitar Row Level Security (RLS)
+-- Habilitar Row Level Security (RLS) para que cada usuario vea solo sus recetas
 alter table public.recipes enable row level security;
 
--- Política abierta para uso personal rápido (podés restringirla con auth.uid() si agregás login)
-create policy "Permitir lectura pública de recetas"
+drop policy if exists "Permitir lectura pública de recetas" on public.recipes;
+drop policy if exists "Permitir crear recetas" on public.recipes;
+drop policy if exists "Permitir actualizar recetas" on public.recipes;
+drop policy if exists "Permitir eliminar recetas" on public.recipes;
+
+create policy "Cada usuario ve sus propias recetas"
   on public.recipes for select
-  using (true);
+  using (auth.uid() = user_id);
 
-create policy "Permitir crear recetas"
+create policy "Cada usuario crea sus propias recetas"
   on public.recipes for insert
-  with check (true);
+  with check (auth.uid() = user_id);
 
-create policy "Permitir actualizar recetas"
+create policy "Cada usuario actualiza sus propias recetas"
   on public.recipes for update
-  using (true);
+  using (auth.uid() = user_id);
 
-create policy "Permitir eliminar recetas"
+create policy "Cada usuario elimina sus propias recetas"
   on public.recipes for delete
-  using (true);
+  using (auth.uid() = user_id);

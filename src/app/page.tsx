@@ -1,11 +1,12 @@
 'use client';
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ChefHat,
   Clock,
   Link2,
   Loader2,
+  LogOut,
   Search,
   ShoppingBasket,
   Sparkles,
@@ -14,11 +15,12 @@ import {
   ExtractedRecipeDraft,
   RECIPE_CATEGORIES,
   Recipe,
-  RecipeCategory,
 } from '@/types/recipe';
 import { DraftModal } from '@/components/DraftModal';
 import { RecipeDetailModal } from '@/components/RecipeDetailModal';
 import { SupabaseSetupModal } from '@/components/SupabaseSetupModal';
+import { AuthGate, ClientUser } from '@/components/AuthGate';
+import { getSupabaseClient } from '@/lib/supabase';
 
 const SAMPLE_CAPTION = `Budín Húmedo de Limón y Amapola 🍋
 25 min | 8 porciones
@@ -39,9 +41,13 @@ Preparación:
 4. Horneá a 175°C durante 35 minutos hasta que al pinchar salga seco.`;
 
 export default function HomePage() {
+  const [authChecking, setAuthChecking] = useState(true);
+  const [supabaseEnabled, setSupabaseEnabled] = useState(false);
+  const [currentUser, setCurrentUser] = useState<ClientUser | null>(null);
+
   const [recipes, setRecipes] = useState<Recipe[]>([]);
   const [storageMode, setStorageMode] = useState<'supabase' | 'local'>('local');
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(false);
 
   const [urlInput, setUrlInput] = useState('');
   const [manualCaption, setManualCaption] = useState('');
@@ -64,10 +70,63 @@ export default function HomePage() {
     }, 3000);
   };
 
+  const authHeaders = useCallback((): HeadersInit => {
+    if (currentUser?.accessToken) {
+      return {
+        Authorization: `Bearer ${currentUser.accessToken}`,
+      };
+    }
+    return {};
+  }, [currentUser]);
+
+  // Check authentication on load
   useEffect(() => {
-    const fetchRecipes = async () => {
+    const checkAuth = async () => {
       try {
-        const res = await fetch('/api/recipes');
+        const res = await fetch('/api/auth/me');
+        const data = await res.json();
+        setSupabaseEnabled(Boolean(data.supabaseEnabled));
+
+        if (data.supabaseEnabled) {
+          const supabase = getSupabaseClient();
+          if (supabase) {
+            const { data: sessionData } = await supabase.auth.getSession();
+            const session = sessionData.session;
+            if (session?.user) {
+              setCurrentUser({
+                id: session.user.id,
+                email: session.user.email || '',
+                name:
+                  (session.user.user_metadata?.full_name as string) ||
+                  session.user.email?.split('@')[0] ||
+                  'Chef',
+                accessToken: session.access_token,
+              });
+            }
+          }
+        } else if (data.user) {
+          setCurrentUser(data.user);
+        }
+      } finally {
+        setAuthChecking(false);
+      }
+    };
+    checkAuth();
+  }, []);
+
+  // Load recipes when user is authenticated
+  useEffect(() => {
+    if (!currentUser) {
+      setRecipes([]);
+      return;
+    }
+
+    const fetchRecipes = async () => {
+      setLoading(true);
+      try {
+        const res = await fetch('/api/recipes', {
+          headers: authHeaders(),
+        });
         if (res.ok) {
           const data = await res.json();
           setRecipes(data.recipes || []);
@@ -78,7 +137,7 @@ export default function HomePage() {
       }
     };
     fetchRecipes();
-  }, []);
+  }, [currentUser, authHeaders]);
 
   const activeRecipe = useMemo(
     () => recipes.find((r) => r.id === activeRecipeId) || null,
@@ -106,6 +165,18 @@ export default function HomePage() {
       return matchesCat && matchesSearch;
     });
   }, [recipes, selectedCategory, searchQuery]);
+
+  const handleLogout = async () => {
+    if (supabaseEnabled) {
+      const supabase = getSupabaseClient();
+      if (supabase) await supabase.auth.signOut();
+    } else {
+      await fetch('/api/auth/logout', { method: 'POST' });
+    }
+    setCurrentUser(null);
+    setActiveRecipeId(null);
+    setDraft(null);
+  };
 
   const handleExtract = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -171,7 +242,10 @@ export default function HomePage() {
   const handleSaveDraft = async (finalDraft: ExtractedRecipeDraft) => {
     const res = await fetch('/api/recipes', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        ...authHeaders(),
+      },
       body: JSON.stringify(finalDraft),
     });
     if (res.ok) {
@@ -192,7 +266,10 @@ export default function HomePage() {
     );
     await fetch(`/api/recipes/${encodeURIComponent(id)}`, {
       method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        ...authHeaders(),
+      },
       body: JSON.stringify(patch),
     });
   };
@@ -202,19 +279,37 @@ export default function HomePage() {
     setActiveRecipeId(null);
     await fetch(`/api/recipes/${encodeURIComponent(id)}`, {
       method: 'DELETE',
+      headers: authHeaders(),
     });
     showToast('Receta eliminada');
   };
+
+  if (authChecking) {
+    return (
+      <div className="auth-shell" style={{ justifyContent: 'center', alignItems: 'center' }}>
+        <p style={{ color: 'var(--ink-muted)' }}>Cargando Recetas...</p>
+      </div>
+    );
+  }
+
+  if (!currentUser) {
+    return (
+      <AuthGate
+        supabaseEnabled={supabaseEnabled}
+        onAuthenticated={(user) => setCurrentUser(user)}
+      />
+    );
+  }
 
   return (
     <div className="app-shell">
       <header className="topbar">
         <div className="container topbar-inner">
           <div className="brand">
-            <div className="brand-mark">M</div>
+            <div className="brand-mark">R</div>
             <div>
-              <span className="brand-name">Mesa &amp; Link</span>
-              <span className="brand-sub">Tu recetario de TikTok e Instagram</span>
+              <span className="brand-name">Recetas</span>
+              <span className="brand-sub">Hola, {currentUser.name}</span>
             </div>
           </div>
 
@@ -232,6 +327,15 @@ export default function HomePage() {
               {storageMode === 'supabase'
                 ? 'Supabase conectado'
                 : 'Modo local · Conectar Supabase'}
+            </button>
+            <button
+              type="button"
+              className="status-btn"
+              onClick={handleLogout}
+              title="Cerrar sesión"
+            >
+              <LogOut size={14} />
+              Salir
             </button>
           </div>
         </div>
@@ -383,7 +487,7 @@ export default function HomePage() {
 
           {loading ? (
             <div className="empty-state">
-              <p style={{ color: 'var(--ink-muted)' }}>Cargando tu recetario...</p>
+              <p style={{ color: 'var(--ink-muted)' }}>Cargando tus recetas...</p>
             </div>
           ) : filteredRecipes.length === 0 ? (
             <div className="empty-state">

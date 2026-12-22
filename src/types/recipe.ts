@@ -27,6 +27,7 @@ export interface ShoppingItem {
 
 export interface Recipe {
   id: string;
+  userId?: string;
   title: string;
   imageUrl: string;
   sourceUrl: string;

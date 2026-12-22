@@ -15,9 +15,9 @@ const jakarta = Plus_Jakarta_Sans({
 });
 
 export const metadata: Metadata = {
-  title: "Mesa & Link — Recetario de TikTok e Instagram",
+  title: "Recetas — Tu recetario de TikTok e Instagram",
   description:
-    "Pegá un enlace de TikTok o Instagram y convertilo al instante en una receta organizada con foto, ingredientes, pasos, lista de compras para tildar y categorías.",
+    "Registrate y guardá tus recetas de TikTok e Instagram con foto, ingredientes, pasos, lista de compras para tildar y categorías.",
 };
 
 export default function RootLayout({
